@@ -244,6 +244,9 @@ export interface IntegrationStatus {
   geminiConfigured: boolean;
   googleSearchGrounding: boolean;
   firebaseConfigured: boolean;
+  tavilyConfigured?: boolean;
+  serpApiConfigured?: boolean;
+  liveJobFeedsAvailable?: boolean;
   serverTime: string;
 }
 

@@ -75,6 +75,8 @@ function CareerScopeApp() {
     queriesUsed: string[];
     sources: SourceCitation[];
     searchedAt: string;
+    searchMode?: 'gemini_search' | 'live_feeds';
+    notice?: string;
   } | null>(null);
 
   // Cross-view handoff prefills
@@ -114,6 +116,7 @@ function CareerScopeApp() {
           geminiConfigured: false,
           googleSearchGrounding: false,
           firebaseConfigured: true,
+          liveJobFeedsAvailable: true,
           serverTime: new Date().toISOString(),
         });
       });

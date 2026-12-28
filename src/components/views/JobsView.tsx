@@ -5,6 +5,7 @@ import {
   Briefcase,
   Building2,
   ExternalLink,
+  Info,
   MessageSquareCode,
   Search,
   Target,
@@ -41,10 +42,22 @@ interface JobsViewProps {
   activeResume: ResumeRecord | null;
   savedJobs: SavedJob[];
   discoveredJobs: DiscoveredJob[];
-  searchMeta: { queriesUsed: string[]; sources: SourceCitation[]; searchedAt: string } | null;
+  searchMeta: {
+    queriesUsed: string[];
+    sources: SourceCitation[];
+    searchedAt: string;
+    searchMode?: 'gemini_search' | 'live_feeds';
+    notice?: string;
+  } | null;
   onDiscovered: (
     jobs: DiscoveredJob[],
-    meta: { queriesUsed: string[]; sources: SourceCitation[]; searchedAt: string }
+    meta: {
+      queriesUsed: string[];
+      sources: SourceCitation[];
+      searchedAt: string;
+      searchMode?: 'gemini_search' | 'live_feeds';
+      notice?: string;
+    }
   ) => void;
   onSavedJobAdded: (job: SavedJob) => void;
   onAnalyzeJob: (job: DiscoveredJob) => void;
@@ -127,6 +140,8 @@ export function JobsView({
         queriesUsed: result.queriesUsed,
         sources: result.sources,
         searchedAt: result.searchedAt,
+        searchMode: result.searchMode,
+        notice: result.notice,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Job discovery failed.');
@@ -166,7 +181,15 @@ export function JobsView({
       />
 
       {!geminiConfigured && (
-        <InlineError message="Search-grounded AI job discovery requires GEMINI_API_KEY in Settings > Secrets." />
+        <div
+          role="status"
+          className="flex items-start gap-2.5 px-4 py-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-xs text-blue-800 dark:text-blue-200"
+        >
+          <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+          <span>
+            Live public job feeds (Remotive, Arbeitnow, Himalayas, Jobicy) are still available. Add GEMINI_API_KEY in Settings &gt; Secrets to enable AI-refined ranking and Google Search grounding.
+          </span>
+        </div>
       )}
 
       <Surface className="p-6 space-y-5">
@@ -260,6 +283,16 @@ export function JobsView({
         />
       ) : (
         <div className="space-y-5">
+          {searchMeta?.notice && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 px-4 py-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/30 text-xs text-blue-800 dark:text-blue-200 leading-relaxed"
+            >
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+              <span>{searchMeta.notice}</span>
+            </div>
+          )}
+
           {/* Toolbar & Freshness */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <MetaRow

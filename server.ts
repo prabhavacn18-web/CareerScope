@@ -13,10 +13,20 @@ import {
   getGeminiClient,
   hostnameLabel,
   isGeminiConfigured,
+  isQuotaError,
   parseJsonFromOutput,
+  runWithRetry,
   sanitizeHttpUrl,
   type GroundedSource,
 } from './server/gemini.ts';
+import {
+  computeSkillMatch,
+  fetchRealJobsFromFeeds,
+  fetchTavilyWebContext,
+  fetchWikipediaCompanySummary,
+  isSerpApiConfigured,
+  isTavilyConfigured,
+} from './server/liveSearch.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,6 +150,9 @@ app.get('/api/status', (_req, res) => {
   res.json({
     geminiConfigured: isGeminiConfigured(),
     googleSearchGrounding: isGeminiConfigured(),
+    tavilyConfigured: isTavilyConfigured(),
+    serpApiConfigured: isSerpApiConfigured(),
+    liveJobFeedsAvailable: true,
     firebaseConfigured: isFirebaseConfigPresent(),
     serverTime: new Date().toISOString(),
   });
@@ -187,6 +200,7 @@ app.post('/api/resume/analyze', requireAuth, (req: AuthenticatedRequest, res) =>
             mime_type: 'application/json',
             schema: RESUME_SCHEMA,
           },
+          generation_config: { thinking_level: 'low' },
           store: false,
         });
       } else {
@@ -215,6 +229,7 @@ app.post('/api/resume/analyze', requireAuth, (req: AuthenticatedRequest, res) =>
             mime_type: 'application/json',
             schema: RESUME_SCHEMA,
           },
+          generation_config: { thinking_level: 'low' },
           store: false,
         });
       }
@@ -261,6 +276,7 @@ app.post('/api/resume/analyze-text', requireAuth, async (req: AuthenticatedReque
         mime_type: 'application/json',
         schema: RESUME_SCHEMA,
       },
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
     const parsed = parseJsonFromOutput<Record<string, unknown>>(interaction.output_text);
@@ -314,10 +330,37 @@ app.post('/api/jobs/discover', requireAuth, async (req: AuthenticatedRequest, re
         ? sources
         : ['LinkedIn Jobs', 'Naukri.com', 'Indeed', 'Glassdoor', 'Wellfound', 'Company career websites'];
 
-    const ai = getGeminiClient();
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: `Search the live web for real, currently accessible job postings matching this candidate profile.
+    const searchedAt = new Date().toISOString();
+    let jobs: Array<{
+      id: string;
+      title: string;
+      company: string;
+      location: string;
+      salary: string;
+      experienceRequired: string;
+      description: string;
+      skills: string[];
+      matchingSkills: string[];
+      missingSkills: string[];
+      matchScore: number;
+      source: string;
+      originalUrl: string;
+      postedDate: string;
+      discoveredAt: string;
+    }> = [];
+    let queriesUsed: string[] = [targetRole];
+    let citations: GroundedSource[] = [];
+    let notice = '';
+    let searchMode: 'gemini_search' | 'live_feeds' = 'gemini_search';
+
+    // Try Gemini Google Search grounding first when configured
+    let searchQuotaHit = false;
+    if (isGeminiConfigured()) {
+      try {
+        const ai = getGeminiClient();
+        const interaction = await ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: `Search the live web for real, currently accessible job postings matching this candidate profile.
 Focus on these platforms/sources: ${requestedSources.join(', ')}.
 
 CANDIDATE PROFILE:
@@ -329,7 +372,7 @@ CANDIDATE PROFILE:
 - Suitable Roles: ${(resume.suitableRoles || []).join(', ') || targetRole}
 
 CRITICAL RULES:
-1. Perform multiple web searches across the requested sources.
+1. Perform concise web searches across the requested sources.
 2. NEVER fabricate job listings, company names, salaries, or URLs. Every single job's "originalUrl" MUST be a real URL found in your search results.
 3. Deduplicate jobs that have the same company + title.
 4. For each real job found, compare its required skills against the candidate's key skills to compute an honest matchScore (0-100), matchingSkills, and missingSkills.
@@ -357,64 +400,211 @@ Return ONLY valid JSON with this exact shape (no extra commentary):
     }
   ]
 }`,
-      system_instruction:
-        'You are CareerScope AI Job Discovery Agent. Ground every listing and application URL strictly in Google Search results. Never invent URLs or listings. Return valid JSON only.',
-      tools: [{ type: 'google_search' }],
-      store: false,
-    });
+          system_instruction:
+            'You are CareerScope AI Job Discovery Agent. Ground every listing and application URL strictly in Google Search results. Never invent URLs or listings. Return valid JSON only.',
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
 
-    const citations = extractCitations(interaction);
-    const parsed = parseJsonFromOutput<{
-      queriesUsed?: string[];
-      jobs?: Array<Record<string, unknown>>;
-    }>(interaction.output_text);
+        citations = extractCitations(interaction);
+        const parsed = parseJsonFromOutput<{
+          queriesUsed?: string[];
+          jobs?: Array<Record<string, unknown>>;
+        }>(interaction.output_text);
 
-    const searchedAt = new Date().toISOString();
-    const seenKeys = new Set<string>();
-    const jobs = [];
+        const seenKeys = new Set<string>();
+        for (const raw of parsed.jobs || []) {
+          const title = String(raw.title || '').trim();
+          const company = String(raw.company || '').trim();
+          const originalUrl = sanitizeHttpUrl(raw.originalUrl);
+          if (!title || !company || !originalUrl) continue;
 
-    for (const raw of parsed.jobs || []) {
-      const title = String(raw.title || '').trim();
-      const company = String(raw.company || '').trim();
-      const originalUrl = sanitizeHttpUrl(raw.originalUrl);
-      if (!title || !company || !originalUrl) continue;
+          const dedupeKey = `${company.toLowerCase()}::${title.toLowerCase()}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
 
-      const dedupeKey = `${company.toLowerCase()}::${title.toLowerCase()}`;
-      if (seenKeys.has(dedupeKey)) continue;
-      seenKeys.add(dedupeKey);
+          jobs.push({
+            id: `disc_${jobs.length}_${Date.now()}`,
+            title: title.slice(0, 180),
+            company: company.slice(0, 140),
+            location: String(raw.location || targetLocation).slice(0, 140),
+            salary: String(raw.salary || 'Not disclosed').slice(0, 100),
+            experienceRequired: String(raw.experienceRequired || 'Not specified').slice(0, 100),
+            description: String(raw.description || '').slice(0, 1200),
+            skills: Array.isArray(raw.skills) ? raw.skills.map(String).slice(0, 20) : [],
+            matchingSkills: Array.isArray(raw.matchingSkills)
+              ? raw.matchingSkills.map(String).slice(0, 20)
+              : [],
+            missingSkills: Array.isArray(raw.missingSkills)
+              ? raw.missingSkills.map(String).slice(0, 20)
+              : [],
+            matchScore: Math.min(Math.max(0, Math.round(Number(raw.matchScore) || 50)), 100),
+            source: String(raw.source || hostnameLabel(originalUrl)).slice(0, 80),
+            originalUrl,
+            postedDate: String(raw.postedDate || 'Not disclosed').slice(0, 60),
+            discoveredAt: searchedAt,
+          });
+        }
+        if (Array.isArray(parsed.queriesUsed) && parsed.queriesUsed.length > 0) {
+          queriesUsed = parsed.queriesUsed.map(String).slice(0, 10);
+        }
+      } catch (searchErr) {
+        if (!isQuotaError(searchErr)) {
+          console.warn('Gemini search grounding error, switching to live job feeds:', searchErr);
+        } else {
+          searchQuotaHit = true;
+        }
+      }
+    } else {
+      searchQuotaHit = true;
+    }
 
-      jobs.push({
-        id: `disc_${jobs.length}_${Date.now()}`,
-        title: title.slice(0, 180),
-        company: company.slice(0, 140),
-        location: String(raw.location || targetLocation).slice(0, 140),
-        salary: String(raw.salary || 'Not disclosed').slice(0, 100),
-        experienceRequired: String(raw.experienceRequired || 'Not specified').slice(0, 100),
-        description: String(raw.description || '').slice(0, 1200),
-        skills: Array.isArray(raw.skills) ? raw.skills.map(String).slice(0, 20) : [],
-        matchingSkills: Array.isArray(raw.matchingSkills)
-          ? raw.matchingSkills.map(String).slice(0, 20)
-          : [],
-        missingSkills: Array.isArray(raw.missingSkills)
-          ? raw.missingSkills.map(String).slice(0, 20)
-          : [],
-        matchScore: Math.min(Math.max(0, Math.round(Number(raw.matchScore) || 50)), 100),
-        source: String(raw.source || hostnameLabel(originalUrl)).slice(0, 80),
-        originalUrl,
-        postedDate: String(raw.postedDate || 'Not disclosed').slice(0, 60),
-        discoveredAt: searchedAt,
+    // Fallback to real public live job APIs (Remotive, Arbeitnow, Himalayas, Jobicy, + optional SerpApi/Tavily)
+    if (jobs.length === 0) {
+      searchMode = 'live_feeds';
+      const feedResult = await fetchRealJobsFromFeeds({
+        roleQuery: targetRole,
+        location: targetLocation,
+        experienceLevel: experienceLevel || 'any',
+        candidateSkills,
       });
+
+      // Optionally enrich via Tavily if configured
+      if (isTavilyConfigured() && feedResult.jobs.length < 6) {
+        try {
+          const tavily = await fetchTavilyWebContext(
+            `${targetRole} jobs ${targetLocation} site:linkedin.com/jobs OR site:naukri.com OR site:indeed.com OR site:wellfound.com`,
+            6
+          );
+          for (const s of tavily.sources) {
+            feedResult.sources.push(s);
+          }
+          if (tavily.text && isGeminiConfigured()) {
+            const ai = getGeminiClient();
+            const parsedTavily = await runWithRetry(() =>
+              ai.interactions.create({
+                model: GEMINI_MODEL,
+                input: `Extract real job postings ONLY from these web search results. Never fabricate URLs.\n\n${tavily.text}\n\nReturn JSON array under "jobs" with keys: title, company, location, salary, experienceRequired, description, skills, source, originalUrl, postedDate.`,
+                generation_config: { thinking_level: 'low' },
+                response_format: { type: 'text', mime_type: 'application/json' },
+                store: false,
+              })
+            );
+            const tObj = parseJsonFromOutput<{ jobs?: Array<Record<string, unknown>> }>(
+              parsedTavily.output_text
+            );
+            for (const raw of tObj.jobs || []) {
+              const safeUrl = sanitizeHttpUrl(raw.originalUrl);
+              if (!raw.title || !raw.company || !safeUrl) continue;
+              feedResult.jobs.unshift({
+                title: String(raw.title).slice(0, 180),
+                company: String(raw.company).slice(0, 140),
+                location: String(raw.location || targetLocation).slice(0, 140),
+                salary: String(raw.salary || 'Not disclosed').slice(0, 100),
+                experienceRequired: String(raw.experienceRequired || 'Not specified').slice(0, 100),
+                description: String(raw.description || '').slice(0, 800),
+                skills: Array.isArray(raw.skills) ? raw.skills.map(String).slice(0, 15) : [],
+                source: String(raw.source || hostnameLabel(safeUrl)).slice(0, 80),
+                originalUrl: safeUrl,
+                postedDate: String(raw.postedDate || 'Recent').slice(0, 60),
+              });
+            }
+            feedResult.providersUsed.unshift('Tavily Web Search');
+          }
+        } catch {
+          // Ignore optional enrichment error and proceed with live job feeds
+        }
+      }
+
+      if (feedResult.jobs.length === 0) {
+        res.status(searchQuotaHit ? 429 : 502).json({
+          error:
+            'Google Search grounding quota is reached on your current API key tier and live job feeds returned no matching postings. Try broadening your role keywords or adding a billed Gemini key in Settings > Secrets.',
+        });
+        return;
+      }
+
+      // Compute deterministic skill matches first (always reliable & instant)
+      const prelim = feedResult.jobs.map((raw, idx) => {
+        const match = computeSkillMatch(raw, candidateSkills, targetRole);
+        return {
+          id: `live_${idx}_${Date.now()}`,
+          ...raw,
+          ...match,
+          discoveredAt: searchedAt,
+        };
+      });
+
+      // Upgrade scores & skill extraction via non-search Gemini when available
+      if (isGeminiConfigured() && prelim.length > 0) {
+        try {
+          const ai = getGeminiClient();
+          const compactJobs = prelim.map((j) => ({
+            id: j.id,
+            title: j.title,
+            company: j.company,
+            description: j.description.slice(0, 320),
+            tags: j.skills.slice(0, 10),
+          }));
+          const rankingResp = await runWithRetry(() =>
+            ai.interactions.create({
+              model: GEMINI_MODEL,
+              input: `Score how well these REAL job listings match the candidate. Never alter URLs or invent jobs.
+Candidate role: ${targetRole}
+Candidate skills: ${candidateSkills.join(', ') || 'General'}
+Jobs: ${JSON.stringify(compactJobs)}
+
+Return JSON: { "scores": [{ "id": "string", "matchScore": 0-100, "matchingSkills": ["string"], "missingSkills": ["string"] }] }`,
+              generation_config: { thinking_level: 'low' },
+              response_format: { type: 'text', mime_type: 'application/json' },
+              store: false,
+            })
+          );
+          const scoreObj = parseJsonFromOutput<{
+            scores?: Array<{
+              id: string;
+              matchScore: number;
+              matchingSkills?: string[];
+              missingSkills?: string[];
+            }>;
+          }>(rankingResp.output_text);
+          const byId = new Map((scoreObj.scores || []).map((s) => [s.id, s]));
+          for (const j of prelim) {
+            const scored = byId.get(j.id);
+            if (scored) {
+              j.matchScore = Math.min(Math.max(0, Math.round(Number(scored.matchScore) || j.matchScore)), 100);
+              if (Array.isArray(scored.matchingSkills) && scored.matchingSkills.length > 0) {
+                j.matchingSkills = scored.matchingSkills.map(String).slice(0, 12);
+              }
+              if (Array.isArray(scored.missingSkills) && scored.missingSkills.length > 0) {
+                j.missingSkills = scored.missingSkills.map(String).slice(0, 10);
+              }
+            }
+          }
+        } catch {
+          // Keep deterministic keyword scores if Gemini non-search call also rate-limits
+        }
+      }
+
+      jobs = prelim;
+      queriesUsed = feedResult.queriesUsed;
+      citations = feedResult.sources;
+      const providersText = feedResult.providersUsed.join(', ') || 'live job APIs';
+      notice = searchQuotaHit
+        ? `Google Search grounding quota is reached on your current API key tier, so CareerScope AI pulled live, real job postings directly from ${providersText} and matched them to your resume.`
+        : `Showing real, live job postings retrieved from ${providersText} and matched to your resume.`;
     }
 
     jobs.sort((a, b) => b.matchScore - a.matchScore);
 
     res.json({
       jobs,
-      queriesUsed: Array.isArray(parsed.queriesUsed)
-        ? parsed.queriesUsed.map(String).slice(0, 10)
-        : [targetRole],
+      queriesUsed,
       sources: citations,
       searchedAt,
+      searchMode,
+      notice: notice || undefined,
     });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -519,6 +709,7 @@ ${resumeContext}`,
         mime_type: 'application/json',
         schema: SKILL_GAP_SCHEMA,
       },
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
 
@@ -551,10 +742,7 @@ app.post('/api/company/research', requireAuth, async (req: AuthenticatedRequest,
     const { companyName } = body.data;
     const today = new Date().toISOString().slice(0, 10);
     const ai = getGeminiClient();
-
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: `Research "${companyName}" thoroughly using Google Search as of ${today}.
+    const companyPrompt = `Research "${companyName}" thoroughly as of ${today}.
 Produce an accurate, verified company intelligence report covering:
 - Overview, industry, headquarters, official website
 - Founders and current leadership
@@ -565,7 +753,7 @@ Produce an accurate, verified company intelligence report covering:
 - Financial performance (ONLY state publicly reported numbers with fiscal periods; explicitly label private-company figures as "Not publicly disclosed" or mark analyst estimates as "(Estimate)")
 - Technology & AI initiatives
 - Growth opportunities
-- Recent news (with dates and real URLs from search results)
+- Recent news (with dates and real URLs ONLY if verified from search results; otherwise leave url empty)
 - SWOT analysis
 - Clear factVsEstimateNote explaining which figures are reported facts vs estimates or unavailable.
 
@@ -596,26 +784,91 @@ Return ONLY valid JSON with this exact shape:
   },
   "sources": [{ "title": "string", "url": "https://...", "sourceName": "string" }],
   "factVsEstimateNote": "string"
-}`,
-      system_instruction:
-        'You are CareerScope AI Company Research Agent. Ground every claim, executive name, financial figure, news item, and URL in Google Search results. Clearly distinguish publicly reported facts from estimates or undisclosed data. Return valid JSON only.',
-      tools: [{ type: 'google_search' }],
-      store: false,
-    });
+}`;
+
+    let interaction;
+    let fallbackSources: GroundedSource[] = [];
+    let fallbackNote = '';
+
+    try {
+      interaction = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: companyPrompt,
+        system_instruction:
+          'You are CareerScope AI Company Research Agent. Ground every claim, executive name, financial figure, news item, and URL in Google Search results. Clearly distinguish publicly reported facts from estimates or undisclosed data. Return valid JSON only.',
+        tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+    } catch (searchErr) {
+      if (!isQuotaError(searchErr)) throw searchErr;
+
+      // Fallback to real Wikipedia + optional Tavily context with non-search Gemini
+      const [wiki, tavily] = await Promise.all([
+        fetchWikipediaCompanySummary(companyName),
+        isTavilyConfigured()
+          ? fetchTavilyWebContext(`${companyName} business model revenue financials recent news`, 6).catch(
+              () => ({ text: '', sources: [] as GroundedSource[] })
+            )
+          : Promise.resolve({ text: '', sources: [] as GroundedSource[] }),
+      ]);
+      if (wiki.source) fallbackSources.push(wiki.source);
+      fallbackSources.push(...tavily.sources);
+
+      const contextBlocks = [
+        wiki.text ? `WIKIPEDIA SUMMARY:\n${wiki.text}` : '',
+        tavily.text ? `LIVE WEB SEARCH RESULTS:\n${tavily.text}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      fallbackNote = tavily.text
+        ? 'Google Search grounding quota is reached on your current API key tier. This report was synthesized using Tavily live web results and Wikipedia.'
+        : 'Google Search grounding quota is reached on your current API key tier. Verify recent financials and news manually—this report uses Wikipedia plus general model knowledge and omits unverified URLs.';
+
+      interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: `${companyPrompt}\n\n${contextBlocks ? `VERIFIED REFERENCE CONTEXT:\n${contextBlocks}\n\n` : ''}IMPORTANT: Leave "recentNews" URLs empty unless present verbatim in VERIFIED REFERENCE CONTEXT.`,
+          system_instruction:
+            'You are CareerScope AI Company Research Agent. Never fabricate URLs, exact current stock prices, or recent news dates. Explicitly mark estimates and unavailable data.',
+          generation_config: { thinking_level: 'low' },
+          response_format: { type: 'text', mime_type: 'application/json' },
+          store: false,
+        })
+      );
+    }
 
     const citations = extractCitations(interaction);
     const parsed = parseJsonFromOutput<Record<string, unknown>>(interaction.output_text);
     const modelSources = Array.isArray(parsed.sources)
       ? (parsed.sources as GroundedSource[])
       : [];
+    const allowedFallbackUrls = new Set(fallbackSources.map((s) => s.url));
     const safeNews = Array.isArray(parsed.recentNews)
-      ? (parsed.recentNews as Array<Record<string, unknown>>).map((n) => ({
-          title: String(n.title || '').slice(0, 200),
-          date: String(n.date || 'Recent').slice(0, 50),
-          summary: String(n.summary || '').slice(0, 450),
-          url: sanitizeHttpUrl(n.url),
-        }))
+      ? (parsed.recentNews as Array<Record<string, unknown>>).map((n) => {
+          const rawUrl = sanitizeHttpUrl(n.url);
+          const verifiedUrl =
+            !fallbackNote || allowedFallbackUrls.has(rawUrl) ? rawUrl : '';
+          return {
+            title: String(n.title || '').slice(0, 200),
+            date: String(n.date || 'Recent').slice(0, 50),
+            summary: String(n.summary || '').slice(0, 450),
+            url: verifiedUrl,
+          };
+        })
       : [];
+
+    const finalFactNote = [
+      fallbackNote,
+      String(
+        parsed.factVsEstimateNote ||
+          'Publicly reported metrics are cited from search sources. Unavailable or private metrics are marked accordingly.'
+      ),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 1400);
 
     res.json({
       companyName: String(parsed.companyName || companyName).slice(0, 160),
@@ -644,12 +897,11 @@ Return ONLY valid JSON with this exact shape:
         : [],
       recentNews: safeNews.slice(0, 12),
       swot: parsed.swot || { strengths: [], weaknesses: [], opportunities: [], threats: [] },
-      sources: mergeSources(modelSources, citations),
+      sources: fallbackNote
+        ? mergeSources(fallbackSources, citations)
+        : mergeSources(modelSources, citations),
       researchDate: today,
-      factVsEstimateNote: String(
-        parsed.factVsEstimateNote ||
-          'Publicly reported metrics are cited from search sources. Unavailable or private metrics are marked accordingly.'
-      ).slice(0, 1400),
+      factVsEstimateNote: finalFactNote,
     });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -673,13 +925,8 @@ app.post('/api/interview/research', requireAuth, async (req: AuthenticatedReques
     const { companyName, role } = body.data;
     const today = new Date().toISOString().slice(0, 10);
     const ai = getGeminiClient();
-
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: `Research publicly reported interview experiences and questions for "${role}" at "${companyName}".
-Search GeeksforGeeks, Glassdoor, LeetCode Discuss, AmbitionBox, Reddit, and public interview blogs.
-
-Organize questions into these exact rounds (omit empty rounds if nothing found, or provide clearly labeled AI practice questions only where needed):
+    const interviewPrompt = `Research publicly reported interview experiences and questions for "${role}" at "${companyName}".
+Organize questions into these exact rounds:
 1. Online Assessment
 2. Coding and Technical Assessment
 3. Technical Interview Round 1
@@ -687,9 +934,9 @@ Organize questions into these exact rounds (omit empty rounds if nothing found, 
 5. HR and Behavioral Interview
 
 CRITICAL INTEGRITY RULE:
-- Label any question genuinely found in your Google Search results as originType: "historical_reported", with its real sourceName, real sourceUrl, and reportedYear from the source (or "Unknown").
+- Label any question genuinely found in verified search results as originType: "historical_reported", with its real sourceName, real sourceUrl, and reportedYear from the source (or "Unknown").
 - NEVER fabricate a historical sourceUrl or pretend a generated question was reported by a candidate.
-- If a round has few publicly reported questions, you may add helpful role-appropriate practice questions ONLY if marked explicitly as originType: "ai_practice", sourceName: "AI Practice", sourceUrl: "".
+- Any question without a verified source URL MUST be marked originType: "ai_practice", sourceName: "AI Practice", sourceUrl: "".
 
 Return ONLY valid JSON:
 {
@@ -715,12 +962,50 @@ Return ONLY valid JSON:
     }
   ],
   "sources": [{ "title": "string", "url": "https://...", "sourceName": "string" }]
-}`,
-      system_instruction:
-        'You are CareerScope AI Interview Intelligence Agent. Never invent historical candidate reports or fake URLs. Clearly separate "historical_reported" (verified via Google Search) from "ai_practice" questions. Return valid JSON only.',
-      tools: [{ type: 'google_search' }],
-      store: false,
-    });
+}`;
+
+    let interaction;
+    let fallbackSources: GroundedSource[] = [];
+    let usedFallbackWithoutSearch = false;
+
+    try {
+      interaction = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: `${interviewPrompt}\nSearch GeeksforGeeks, Glassdoor, LeetCode Discuss, AmbitionBox, Reddit, and public interview blogs.`,
+        system_instruction:
+          'You are CareerScope AI Interview Intelligence Agent. Never invent historical candidate reports or fake URLs. Clearly separate "historical_reported" (verified via Google Search) from "ai_practice" questions. Return valid JSON only.',
+        tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+    } catch (searchErr) {
+      if (!isQuotaError(searchErr)) throw searchErr;
+      usedFallbackWithoutSearch = true;
+
+      const tavily = isTavilyConfigured()
+        ? await fetchTavilyWebContext(
+            `${companyName} ${role} interview questions experience site:geeksforgeeks.org OR site:leetcode.com OR site:glassdoor.com OR site:ambitionbox.com OR site:reddit.com`,
+            8
+          ).catch(() => ({ text: '', sources: [] as GroundedSource[] }))
+        : { text: '', sources: [] as GroundedSource[] };
+      fallbackSources = tavily.sources;
+
+      interaction = await runWithRetry(() =>
+        ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: `${interviewPrompt}\n\n${
+            tavily.text
+              ? `VERIFIED SEARCH RESULTS:\n${tavily.text}\nOnly mark questions explicitly found above as "historical_reported" with their exact URL.`
+              : 'Live web search is currently quota-limited. Mark EVERY question strictly as originType: "ai_practice", sourceName: "AI Practice", sourceUrl: "". Never invent candidate-reported links.'
+          }`,
+          system_instruction:
+            'You are CareerScope AI Interview Intelligence Agent. Never invent historical source URLs. Return valid JSON only.',
+          generation_config: { thinking_level: 'low' },
+          response_format: { type: 'text', mime_type: 'application/json' },
+          store: false,
+        })
+      );
+    }
 
     const citations = extractCitations(interaction);
     const parsed = parseJsonFromOutput<{
@@ -736,11 +1021,14 @@ Return ONLY valid JSON:
       sources?: GroundedSource[];
     }>(interaction.output_text);
 
+    const allowedUrls = new Set(fallbackSources.map((s) => s.url));
     const rounds = (parsed.rounds || []).slice(0, 8).map((r) => ({
       roundName: String(r.roundName || 'Technical Round').slice(0, 120),
       description: String(r.description || '').slice(0, 600),
       questions: (r.questions || []).slice(0, 12).map((q) => {
-        const safeUrl = sanitizeHttpUrl(q.sourceUrl);
+        const rawSafeUrl = sanitizeHttpUrl(q.sourceUrl);
+        const safeUrl =
+          usedFallbackWithoutSearch && !allowedUrls.has(rawSafeUrl) ? '' : rawSafeUrl;
         const isHistorical = q.originType === 'historical_reported' && Boolean(safeUrl);
         const rawDiff = String(q.difficulty || 'Medium');
         const difficulty =
@@ -759,15 +1047,26 @@ Return ONLY valid JSON:
       }),
     }));
 
+    const processOverviewBase = String(parsed.processOverview || '');
+    const processOverview =
+      usedFallbackWithoutSearch && fallbackSources.length === 0
+        ? `Note: Google Search grounding quota is reached on your current API key tier, so all questions below are clearly labeled as AI Practice material. ${processOverviewBase}`.slice(
+            0,
+            2900
+          )
+        : processOverviewBase.slice(0, 2900);
+
     res.json({
       companyName: String(parsed.companyName || companyName).slice(0, 160),
       role: String(parsed.role || role).slice(0, 160),
-      processOverview: String(parsed.processOverview || '').slice(0, 2900),
+      processOverview,
       commonTopics: Array.isArray(parsed.commonTopics)
         ? parsed.commonTopics.map(String).slice(0, 25)
         : [],
       rounds,
-      sources: mergeSources(parsed.sources || [], citations),
+      sources: usedFallbackWithoutSearch
+        ? mergeSources(fallbackSources, citations)
+        : mergeSources(parsed.sources || [], citations),
       researchDate: today,
     });
   } catch (err) {
@@ -855,6 +1154,7 @@ Include:
         mime_type: 'application/json',
         schema: PREP_SCHEMA,
       },
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
 
@@ -964,6 +1264,7 @@ Instructions:
         mime_type: 'application/json',
         schema: MOCK_RESPONSE_SCHEMA,
       },
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
 

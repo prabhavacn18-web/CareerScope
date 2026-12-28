@@ -73,6 +73,8 @@ export async function discoverJobs(params: {
   queriesUsed: string[];
   sources: SourceCitation[];
   searchedAt: string;
+  searchMode?: 'gemini_search' | 'live_feeds';
+  notice?: string;
 }> {
   const authHeaders = await getAuthHeaders();
   const res = await fetch('/api/jobs/discover', {

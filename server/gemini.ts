@@ -123,6 +123,40 @@ export function parseJsonFromOutput<T>(raw: string | undefined): T {
   }
 }
 
+export function isQuotaError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number })?.status;
+  return (
+    status === 429 ||
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('429') ||
+    raw.toLowerCase().includes('exceeded your current quota')
+  );
+}
+
+export async function runWithRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 1,
+  baseDelayMs = 800
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const raw = err instanceof Error ? err.message : String(err);
+      const isHardQuota = raw.toLowerCase().includes('check your plan and billing details');
+      if (attempt < maxRetries && isQuotaError(err) && !isHardQuota) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export function formatGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('GEMINI_API_KEY is not configured')) {
@@ -134,12 +168,13 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
       message: 'Please check your Gemini API key in Settings > Secrets.',
     };
   }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+  if (isQuotaError(err)) {
     return {
       status: 429,
       message:
-        'AI quota limit reached. Please retry in a moment or upgrade your API key tier in Settings > Secrets.',
+        'AI quota limit reached on your current API key tier. Wait a moment to retry, or switch to a billed key in Settings > Secrets.',
     };
   }
   return { status: 500, message: raw.slice(0, 300) };
 }
+
