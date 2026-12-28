@@ -1,0 +1,6 @@
+{
+  "name": "CareerScope AI",
+  "description": "AI-powered career research platform for resume analysis, real job discovery, skill gap matching, company intelligence, and interview preparation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

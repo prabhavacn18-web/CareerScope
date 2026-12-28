@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private candidate account profile and preferences stored strictly under the owner's UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "themePreference": { "type": "string", "enum": ["dark", "light"] },
+        "targetRoles": { "type": "array", "description": "Up to 10 target job roles" },
+        "preferredLocations": { "type": "array", "description": "Up to 10 preferred locations" },
+        "experienceLevel": { "type": "string", "enum": ["student", "fresher", "mid", "senior"] },
+        "activeResumeId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "themePreference", "experienceLevel", "createdAt", "updatedAt"]
+    },
+    "ResumeRecord": {
+      "title": "ResumeRecord",
+      "description": "Structured candidate profile extracted from an uploaded PDF/DOCX resume.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileType": { "type": "string", "enum": ["pdf", "docx", "text"] },
+        "fileSizeBytes": { "type": "number" },
+        "headline": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "extractedTextPreview": { "type": "string", "maxLength": 20000 },
+        "education": { "type": "array" },
+        "experience": { "type": "array" },
+        "technicalSkills": { "type": "array" },
+        "programmingLanguages": { "type": "array" },
+        "projects": { "type": "array" },
+        "internships": { "type": "array" },
+        "certifications": { "type": "array" },
+        "suitableRoles": { "type": "array" },
+        "searchQueries": { "type": "array" },
+        "yearsExperience": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fileName", "fileType", "fileSizeBytes", "headline", "summary", "technicalSkills", "suitableRoles", "createdAt", "updatedAt"]
+    },
+    "SavedJob": {
+      "title": "SavedJob",
+      "description": "Discovered or bookmarked job listing with match score and application status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 160 },
+        "salary": { "type": "string", "maxLength": 120 },
+        "experienceRequired": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "skills": { "type": "array" },
+        "matchingSkills": { "type": "array" },
+        "missingSkills": { "type": "array" },
+        "matchScore": { "type": "number" },
+        "source": { "type": "string", "maxLength": 100 },
+        "originalUrl": { "type": "string", "maxLength": 1000 },
+        "postedDate": { "type": "string", "maxLength": 80 },
+        "discoveredAt": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["saved", "applied", "screening", "interview", "offer", "rejected", "withdrawn"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "appliedAt": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "company", "source", "originalUrl", "matchScore", "status", "createdAt", "updatedAt"]
+    },
+    "SkillGapAnalysis": {
+      "title": "SkillGapAnalysis",
+      "description": "Comparison between a resume and a target job description with preparation roadmap.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resumeId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "company": { "type": "string", "maxLength": 160 },
+        "jobDescription": { "type": "string", "maxLength": 12000 },
+        "compatibilityScore": { "type": "number" },
+        "educationFit": { "type": "string", "maxLength": 1000 },
+        "experienceFit": { "type": "string", "maxLength": 1000 },
+        "matchingSkills": { "type": "array" },
+        "missingSkills": { "type": "array" },
+        "recommendedSkills": { "type": "array" },
+        "roadmap": { "type": "array" },
+        "summary": { "type": "string", "maxLength": 2500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "jobTitle", "compatibilityScore", "matchingSkills", "missingSkills", "createdAt"]
+    },
+    "CompanyReport": {
+      "title": "CompanyReport",
+      "description": "Grounded company intelligence report covering business model, revenue, AI initiatives, news, and SWOT.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "isSaved": { "type": "boolean" },
+        "industry": { "type": "string", "maxLength": 160 },
+        "website": { "type": "string", "maxLength": 500 },
+        "headquarters": { "type": "string", "maxLength": 200 },
+        "overview": { "type": "string", "maxLength": 3500 },
+        "leadership": { "type": "array" },
+        "productsServices": { "type": "array" },
+        "competitors": { "type": "array" },
+        "businessModel": { "type": "string", "maxLength": 3000 },
+        "revenueSources": { "type": "array" },
+        "howItMakesMoney": { "type": "string", "maxLength": 3000 },
+        "financialPerformance": { "type": "string", "maxLength": 3000 },
+        "techAndAiInitiatives": { "type": "array" },
+        "growthOpportunities": { "type": "array" },
+        "recentNews": { "type": "array" },
+        "swot": { "type": "object" },
+        "sources": { "type": "array" },
+        "researchDate": { "type": "string", "maxLength": 80 },
+        "factVsEstimateNote": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "isSaved", "overview", "researchDate", "createdAt", "updatedAt"]
+    },
+    "InterviewReport": {
+      "title": "InterviewReport",
+      "description": "Researched interview process summary and round breakdown for a company and role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "processOverview": { "type": "string", "maxLength": 3000 },
+        "rounds": { "type": "array" },
+        "commonTopics": { "type": "array" },
+        "sources": { "type": "array" },
+        "researchDate": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "role", "rounds", "researchDate", "createdAt"]
+    },
+    "InterviewItem": {
+      "title": "InterviewItem",
+      "description": "Bookmarked interview question (historical candidate-reported or AI practice) with mastery progress.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "round": { "type": "string", "maxLength": 120 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "reportedYear": { "type": "string", "maxLength": 30 },
+        "originType": { "type": "string", "enum": ["historical_reported", "ai_practice"] },
+        "sourceName": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 1000 },
+        "answerGuidance": { "type": "string", "maxLength": 5000 },
+        "followUps": { "type": "array" },
+        "isBookmarked": { "type": "boolean" },
+        "progressStatus": { "type": "string", "enum": ["todo", "practicing", "mastered"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "role", "question", "difficulty", "originType", "isBookmarked", "progressStatus", "createdAt", "updatedAt"]
+    },
+    "PrepRoadmap": {
+      "title": "PrepRoadmap",
+      "description": "Personalized multi-week company and role interview preparation plan.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "durationWeeks": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "milestones": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "role", "durationWeeks", "milestones", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private candidate profile, preferences, and active resume pointer."
+    },
+    "/users/{userId}/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeRecord" },
+      "description": "Parsed resume profiles belonging to the user."
+    },
+    "/users/{userId}/savedJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/SavedJob" },
+      "description": "Saved jobs and application tracking records."
+    },
+    "/users/{userId}/skillGapAnalyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/SkillGapAnalysis" },
+      "description": "Saved resume-to-JD skill gap analyses and roadmaps."
+    },
+    "/users/{userId}/companyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/CompanyReport" },
+      "description": "Saved company research reports."
+    },
+    "/users/{userId}/interviewReports/{reportId}": {
+      "schema": { "$ref": "#/entities/InterviewReport" },
+      "description": "Researched interview process summaries."
+    },
+    "/users/{userId}/interviewItems/{itemId}": {
+      "schema": { "$ref": "#/entities/InterviewItem" },
+      "description": "Bookmarked interview questions and study progress."
+    },
+    "/users/{userId}/prepRoadmaps/{roadmapId}": {
+      "schema": { "$ref": "#/entities/PrepRoadmap" },
+      "description": "Personalized interview preparation roadmaps."
+    }
+  }
+}
